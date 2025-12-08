@@ -9,7 +9,9 @@ class Problem:
         self.update(**kwargs)
     
     def __del__(self):
-        if self.vtx is not None: self.vtx.close()
+        if hasattr(self, '_vtxs'): 
+            for vtx in self._vtxs.values(): 
+                if vtx is not None: vtx.close()
     
     @property
     def allowed_input_parameters(self):
@@ -32,27 +34,46 @@ class Problem:
                     '_u_i', '_u_a', '_u_t', '_bcs', 
                     '_F', '_JF', '_Fvec', '_JFmat', 
                     '_ds', '_dS', '_dx', 
-                    '_u_vis', '_vtx'
+                    '_u_vis', '_vtxs'
                     ]:
             if hasattr(self, attr): delattr(self, attr)
 
     @property
-    def mesh(self):
-        if not hasattr(self, '_mesh'):
-            raise NotImplementedError("mesh not implemented")
-        return self._mesh
+    def meshdata(self):
+        if not hasattr(self, '_meshdata'):
+            raise NotImplementedError("meshdata not implemented")
+        return self._meshdata
     
     @property
-    def facet_tags(self):
-        if not hasattr(self, '_facet_tags'):
-            self._facet_tags = None
-        return self._facet_tags
+    def entity_maps(self):
+        if not hasattr(self, '_entity_maps') or self._entity_maps is None:
+            _ = self.meshdata
+            if not hasattr(self, '_entity_maps'): self._entity_maps = None
+        return self._entity_maps
+
+    @meshdata.setter
+    def meshdata(self, i):
+        self._meshdata = i
+    
+    @property
+    def mesh(self):
+        return self.meshdata.mesh
     
     @property
     def cell_tags(self):
-        if not hasattr(self, '_cell_tags'):
-            self._cell_tags = None
-        return self._cell_tags
+        return self.meshdata.cell_tags
+    
+    @property
+    def facet_tags(self):
+        return self.meshdata.facet_tags
+    
+    @property
+    def ridge_tags(self):
+        return self.meshdata.ridge_tags
+    
+    @property
+    def peak_tags(self):
+        return self.meshdata.peak_tags
     
     @property
     def Vs(self):
@@ -142,44 +163,88 @@ class Problem:
         return self._dx
     
     @property
+    def dr(self):
+        if not hasattr(self, '_dr'):
+            self._dr = ufl.Measure('dr', domain=self.mesh, subdomain_data=self.ridge_tags)
+        return self._dr
+    
+    @property
+    def dP(self):
+        if not hasattr(self, '_dP'):
+            self._dP = ufl.Measure('dP', domain=self.mesh, subdomain_data=self.peak_tags)
+        return self._dP
+    
+    @property
     def u_vis(self):
         if not hasattr(self, '_u_vis'): self._u_vis = self.create_u_vis()
         return self._u_vis
     
     def create_u_vis(self, u_i : list=None, prefix : str=''):
         lu_i = self.u_i if u_i is None else u_i
-        u_vis = [df.fem.Function(df.fem.functionspace(self.mesh, self.vis_e+(u.function_space.value_shape,))) if hasattr(u, 'function_space') else df.fem.Function(df.fem.functionspace(self.mesh, self.vis_e)) for u in lu_i]
-        for i, (u, v) in enumerate(zip(lu_i, u_vis)): 
-            if hasattr(u, 'name'):
-                v.name = prefix + u.name
+        u_vis = []
+        for i, u in enumerate(lu_i):
+            if hasattr(u, 'function_space'):
+                V = u.function_space
+                mesh = V.mesh
+                shape = V.value_shape
             else:
-                v.name = prefix + 'u%'+repr(i)
+                mesh = self.mesh
+                shape = ()
+            if mesh.topology.dim == 0:
+                _u_vis = df.fem.Function(df.fem.functionspace(mesh, ('DG', 0)+(shape,)))
+            else:
+                _u_vis = df.fem.Function(df.fem.functionspace(mesh, self.vis_e+(shape,)))
+            if hasattr(u, 'name'):
+                _u_vis.name = prefix + u.name
+            else:
+                _u_vis.name = prefix + 'u%'+repr(i)
+            u_vis.append(_u_vis)
         return u_vis
     
     @property
-    def vtx(self):
-        if not hasattr(self, '_vtx'): self._vtx = self.create_vtx()
-        return self._vtx
+    def vtxs(self):
+        if not hasattr(self, '_vtxs'): self._vtxs = self.create_vtxs()
+        return self._vtxs
     
-    def create_vtx(self, u_vis : list=None, suffix : str=''):
-        vtx = None
-        if hasattr(self, 'output_basepath') and self.output_basepath is not None:
-            filename = str(self.output_basepath) + suffix + '.bp'
-            lu_vis = self.u_vis if u_vis is None else u_vis
-            vtx = df.io.VTXWriter(self.comm, filename, lu_vis)
-        return vtx
-
-    def output(self, vtx : df.io.VTXWriter=None, u_i : list=None, u_vis : list=None, t : float=0.0):
-        lvtx = self.vtx if vtx is None else vtx
-        lu_i = self.u_i if u_i is None else u_i
+    def create_vtxs(self, 
+                    u_vis : list[df.fem.Function]=None, 
+                    suffix : str=''):
         lu_vis = self.u_vis if u_vis is None else u_vis
-        if lvtx is not None:
-            for u, v in zip(lu_i, lu_vis): 
-                if hasattr(u, 'function_space'): 
-                    v.interpolate(u)
-                else:
-                    v.x.array[:] = u[0]
-            lvtx.write(t)
+        meshes = list(set([u.function_space.mesh for u in lu_vis]))
+        meshnames = [mesh.name for mesh in meshes]
+        vtxs = {mesh:None for mesh in meshes}
+        if hasattr(self, 'output_basepath') and self.output_basepath is not None:
+            filename = str(self.output_basepath) + suffix
+            for m, mesh in enumerate(meshes):
+                if len(vtxs) > 1:
+                    meshname = mesh.name
+                    if meshnames.count(meshname) > 1:
+                        meshname = meshname + '%' + repr(meshnames[:m].count(meshname))
+                    filename = str(self.output_basepath) + '_' + meshname + suffix
+                u_vis_mesh = [u for u in lu_vis if u.function_space.mesh == mesh]
+                if len(u_vis_mesh) > 0: vtxs[mesh] = df.io.VTXWriter(self.comm, filename+'.bp', u_vis_mesh)
+        return vtxs
+
+    def output(self, 
+               vtxs : df.io.VTXWriter | dict[df.mesh.Mesh, df.io.VTXWriter]=None, 
+               u_i : list=None, 
+               u_vis : list[df.fem.Function]=None, 
+               t : float=0.0):
+        lvtxs = self.vtxs if vtxs is None else vtxs
+        if not isinstance(lvtxs, dict): lvtxs = {self.mesh : vtxs}
+
+        lu_vis = self.u_vis if u_vis is None else u_vis
+        lu_i = self.u_i if u_i is None else u_i
+
+        for u, v in zip(lu_i, lu_vis):
+            if hasattr(u, 'function_space'): 
+                v.interpolate(u)
+            else:
+                v.x.array[:] = u[0]
+        
+        for mesh, vtx in lvtxs.items():
+            if vtx is not None:
+                vtx.write(t)
     
 #####################################################
 
@@ -187,19 +252,19 @@ class ProblemNest(Problem):
     @property
     def Fvec(self):
         if not hasattr(self, '_Fvec'):
-            self._Fvec = df.fem.petsc.create_vector_nest(df.fem.form(self.F))
+            self._Fvec = df.cpp.fem.petsc.create_vector_nest([(V.dofmap.index_map, V.dofmap.index_map_bs) for V in self.Vs])
         return self._Fvec
     
     @property
     def JFmat(self):
         if not hasattr(self, '_JFmat'):
-            self._JFmat = df.fem.petsc.create_matrix_nest(df.fem.form(self.JF))
+            self._JFmat = df.fem.petsc.create_matrix(df.fem.form(self.JF), kind=PETSc.Mat.Type.NEST)
         return self._JFmat
     
     @property
     def x(self):
         if not hasattr(self, '_x'):
-            self._x = PETSc.Vec().createNest([u.x.petsc_vec for u in self.u_i], 
+            self._x = PETSc.Vec().createNest([df.la.petsc.create_vector_wrap(u.x) for u in self.u_i], 
                                              comm=self.comm)
         return self._x
     
@@ -217,14 +282,14 @@ class SNESProblemNest(ProblemNest):
     def reset(self):
         super().reset()
         for attr in [
-                    '_snes', '_snes_vtx', '_snes_vtx_i', '_snes_u_vis',
+                    '_snes', '_snes_vtxs', '_snes_vtx_i', '_snes_u_vis',
                     ]:
             if hasattr(self, attr): delattr(self, attr)
 
     def __del__(self):
         super().__del__()
-        if hasattr(self, '_snes_vtx'): 
-            self._snes_vtx.close()
+        if hasattr(self, '_snes_vtxs'): 
+            for vtx in self._snes_vtxs.values(): vtx.close()
 
     @property
     def JF(self):
@@ -239,16 +304,16 @@ class SNESProblemNest(ProblemNest):
 
         for f_sub in f.getNestSubVecs():
             with f_sub.localForm() as f_sub_loc: f_sub_loc.set(0.0)
-        f = df.fem.petsc.assemble_vector_nest(f, df.fem.form(self.F))
+        f = df.fem.petsc.assemble_vector(f, df.fem.form(self.F))
         for f_sub in f.getNestSubVecs():
             f_sub.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
-        df.fem.petsc.set_bc_nest(f, self.bcs, alpha=0.0)
+        df.fem.petsc.set_bc(f, self.bcs, alpha=0.0)
 
     def formJacobian(self, snes, x, A, B):
         self.Vec2Function(x, self.u_i)
 
         A.zeroEntries()
-        A = df.fem.petsc.assemble_matrix_nest(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
+        A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
         A.assemble()
 
         return True # same non-zero pattern
@@ -257,15 +322,16 @@ class SNESProblemNest(ProblemNest):
     def snes_u_vis(self):
         if not hasattr(self, '_snes_u_vis'): 
             self._snes_u_vis = []
+            # the order of prefixes here has to match snesMonitor
             for prefix in ['iterated_', 'update_', 'residual_']:
                 self._snes_u_vis += self.create_u_vis(prefix=prefix)
         return self._snes_u_vis
     
     @property
-    def snes_vtx(self):
-        if not hasattr(self, '_snes_vtx'): 
-            self._snes_vtx = self.create_vtx(u_vis=self.snes_u_vis, suffix='_snes')
-        return self._snes_vtx
+    def snes_vtxs(self):
+        if not hasattr(self, '_snes_vtxs'): 
+            self._snes_vtxs = self.create_vtxs(u_vis=self.snes_u_vis, suffix='_snes')
+        return self._snes_vtxs
     
     @property
     def snes_vtx_i(self):
@@ -304,7 +370,7 @@ class SNESProblemNest(ProblemNest):
         r_i = self.create_u_i(prefix='residual_')
         self.Vec2Function(snes.getFunction()[0], r_i)
 
-        self.output(self.snes_vtx, u_i+du_i+r_i, self.snes_u_vis, iter)
+        self.output(self.snes_vtxs, u_i+du_i+r_i, self.snes_u_vis, iter)
         self.snes_vtx_i += 1
     
     def reset_snes(self):
@@ -373,10 +439,10 @@ class TSProblemNest(SNESProblemNest):
 
         for f_sub in f.getNestSubVecs():
             with f_sub.localForm() as f_sub_loc: f_sub_loc.set(0.0)
-        f = df.fem.petsc.assemble_vector_nest(f, df.fem.form(self.F))
+        f = df.fem.petsc.assemble_vector(f, df.fem.form(self.F))
         for f_sub in f.getNestSubVecs():
             f_sub.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
-        df.fem.petsc.set_bc_nest(f, self.bcs, alpha=0.0)
+        df.fem.petsc.set_bc(f, self.bcs, alpha=0.0)
 
     def formIJacobian(self, ts, t, x, xdot, a, A, B):
         self.Vec2Function(x, self.u_i)
@@ -385,7 +451,7 @@ class TSProblemNest(SNESProblemNest):
         self.a_c.value = a
 
         A.zeroEntries()
-        A = df.fem.petsc.assemble_matrix_nest(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
+        A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
         A.assemble()
 
         return True # same non-zero pattern
@@ -411,9 +477,12 @@ class TSProblemNest(SNESProblemNest):
         if hasattr(self, 'snes_monitor') and self.snes_monitor:
             ti = ts.getStepNumber()
             self.ts_step_stage_i += 1
-            # setup the _snes_vtx attribute so that the file exists with the right filename
-            if hasattr(self, '_snes_vtx'): self._snes_vtx.close()
-            self._snes_vtx = self.create_vtx(u_vis=self.snes_u_vis, suffix='_ts_{:d}_{:d}_snes'.format(ti, self.ts_step_stage_i))
+            # setup the _snes_vtxs attribute so that the file exists with the right filename
+            if hasattr(self, '_snes_vtxs'):
+                for vtx in self._snes_vtxs.values(): 
+                    if vtx is not None: vtx.close()
+            self._snes_vtxs = self.create_vtxs(u_vis=self.snes_u_vis, 
+                                               suffix='_ts_{:d}_{:d}_snes'.format(ti, self.ts_step_stage_i))
 
     def tsPostStep(self, ts):
         t = ts.getTime()

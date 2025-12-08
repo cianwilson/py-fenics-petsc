@@ -9,7 +9,9 @@ usage() {
     echo "Usage:" 1>&2
     echo "bash $0 [-h] [-t tag<string>] [-p platform<string>,platform<string>]" 1>&2
     echo "  -h: print this help message and exit" 1>&2
-    echo "  -t: specify a tag name (defaults to latest)" 1>&2
+    echo "  -t: specify a base tag (defaults to ghcr.io/straboeng/fenicsx:latest," 1>&2
+    echo "                          which is then *always* suffixed by <target>[-debug][-<current platform>] if no platforms are specified)" 1>&2
+    echo "  -b: base image to build on (defaults to ghcr.io/straboeng/fenicsx:dolfinx-v0.10.0.post4-fenicsx[-debug][-<current platform>])" 1>&2
     echo "  -p: comma separated list of platforms (defaults to current platform)" 1>&2
 }
 
@@ -29,8 +31,11 @@ script_path=$(dirname $full_path)
 # parse the arguments
 TAG=''
 PLATFORMS=''
+BASEIMAGE=''
+DEBUG="0"
+BUILDER=''
 
-while getopts ":t:p:h" opt; do
+while getopts ":t:p:b:dh" opt; do
     case $opt in
         h )
            usage
@@ -39,8 +44,14 @@ while getopts ":t:p:h" opt; do
         t )
            TAG=${OPTARG}
            ;;
+        b )
+           BASEIMAGE=${OPTARG}
+           ;;
         p )
            PLATFORMS="--platform ${OPTARG}"
+           ;;
+        d )
+           DEBUG="1"
            ;;
         : )
            echo "ERROR: -${OPTARG} requires an argument." 1>&2
@@ -63,24 +74,40 @@ if [ -z "$PLATFORMS" ]; then
     elif [ "$PROC" == "arm64" ]; then
         PTAG="arm64"
     fi
+else
+    BUILDER='buildx'
 fi
 
 # if no tag is specified default to latest
 if [ -z "$TAG" ]; then
-    TAG="latest"
+    TAG="ghcr.io/straboeng/fenicsx:latest"
+fi
+if [ "$DEBUG" == "1" ]; then
+    TAG="${TAG}-debug"
+fi
+if [ "$PTAG" ]; then
+    TAG="${TAG}-${PTAG}"
+fi
+
+if [ -z "$BASEIMAGE" ]; then
+    BASEIMAGE='ghcr.io/straboeng/fenicsx:dolfinx-v0.10.0.post4-fenicsx'
+    if [ "$DEBUG" == "1" ]; then
+        BASEIMAGE="${BASEIMAGE}-debug"
+    fi
     if [ "$PTAG" ]; then
-        TAG="${TAG}-${PTAG}"
+        BASEIMAGE="${BASEIMAGE}-${PTAG}"
     fi
 fi
 
 echo "Building:"
-echo "  Dockerfile"
-echo "  with tag ghcr.io/straboeng/fenicsx:$TAG"
+echo "  Dockerfile on baseimage $BASEIMAGE"
+echo "  with tag $TAG"
 if [ "$PLATFORMS" ]; then
-  echo "  with $PLATFORMS"
+  echo "  using $PLATFORMS"
 fi
 
 cd $script_path
-docker buildx build --file Dockerfile \
-                    --tag ghcr.io/straboeng/fenicsx:$TAG $PLATFORMS --push .
+docker $BUILDER build --file Dockerfile \
+                      --build-arg BASEIMAGE="$BASEIMAGE" \
+                      --tag $TAG $PLATFORMS --push .
 

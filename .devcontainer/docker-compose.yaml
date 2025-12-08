@@ -1,6 +1,6 @@
 services:
   strabo_fenicsx:
-    image: ghcr.io/straboeng/fenicsx:latest
+    image: ghcr.io/straboeng/fenicsx:latest-arm64
     volumes:
       - ../..:/workspaces:cached
     command: sleep infinity
