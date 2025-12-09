@@ -246,7 +246,9 @@ def interpolation_matrix(x, V):
         basis_matrix_full[cinds[i],:] = basis_matrix[i,:]
 
     # assemble the interpolation matrix
-    P = np.zeros((len(x), len(V.mesh.geometry.x)), dtype=np.float64)
+    index_map = V.dofmap.index_map
+    ndofs = index_map.size_local + index_map.num_ghosts
+    P = np.zeros((len(x), ndofs), dtype=np.float64)
     for i in range(0, len(x)):
         for j in range(0, len(basis_matrix[0,:])):
             P[i, cell_dofs[i,j]] = basis_matrix_full[i,j]
