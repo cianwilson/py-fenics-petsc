@@ -21,37 +21,39 @@ def split_mesh_comm(mesh):
 
     # map from the rank on the original comm to the new split comm
     # used to map index map owners to their new ranks
-    # this will include undefined negative numbers on ranks with no corresponding entry on the split comm that should cause failure if the mesh has ghosts on unexpected ranks
+    # this will include undefined negative numbers on ranks with no 
+    # corresponding entry on the split comm that should cause failure 
+    # if the mesh has ghosts on unexpected ranks
     rank_map = np.asarray(mesh.comm.group.Translate_ranks(None, new_comm.group), dtype=np.int32)
 
     # create a new topology on the new comm
     c2vconn = mesh.topology.connectivity(tdim, 0)
     cells = [c2vconn.array[c2vconn.offsets[i]:c2vconn.offsets[i+1]].tolist() for i in range(c2vconn.num_nodes)]
 
-    boundary_vertices = []
-    mesh.topology.create_connectivity(tdim-1, 0)
-    mesh.topology.create_connectivity(tdim-1, tdim)
-    f2vconn = mesh.topology.connectivity(tdim-1, 0)
-    for i in df.mesh.exterior_facet_indices(mesh.topology): boundary_vertices += f2vconn.links(i).tolist()
-    boundary_vertices = list(set(boundary_vertices))
-    boundary_vertices.sort()
+    # boundary_vertices = []
+    # mesh.topology.create_connectivity(tdim-1, 0)
+    # mesh.topology.create_connectivity(tdim-1, tdim)
+    # f2vconn = mesh.topology.connectivity(tdim-1, 0)
+    # for i in df.mesh.exterior_facet_indices(mesh.topology): boundary_vertices += f2vconn.links(i).tolist()
+    # boundary_vertices = list(set(boundary_vertices))
+    # boundary_vertices.sort()
 
-    new_topo = df.cpp.mesh.create_topology(new_comm, [mesh.topology.cell_type], cells, 
-                                           [], [mesh.topology.index_map(tdim).ghosts.tolist()], boundary_vertices)
+    # new_topo = df.cpp.mesh.create_topology(new_comm, [mesh.topology.cell_type], cells, 
+    #                                        [], [mesh.topology.index_map(tdim).ghosts.tolist()], boundary_vertices)
 
     # # create a new topology on the new comm
     # new_topo = df.cpp.mesh.Topology(new_comm, mesh.topology.cell_type)
 
-    # new_topo_im_0 = df.common.IndexMap(new_comm, 
-    #                                 mesh.topology.index_map(0).size_local, 
-    #                                 mesh.topology.index_map(0).ghosts, 
-    #                                 rank_map[mesh.topology.index_map(0).owners])
+    new_topo_im_0 = df.common.IndexMap(new_comm, 
+                                    mesh.topology.index_map(0).size_local, 
+                                    mesh.topology.index_map(0).ghosts, 
+                                    rank_map[mesh.topology.index_map(0).owners])
     # new_topo.set_index_map(0, new_topo_im_0)
 
-    # new_topo_im_tdim = df.common.IndexMap(new_comm, 
-    #                                 mesh.topology.index_map(tdim).size_local, 
-    #                                 mesh.topology.index_map(tdim).ghosts, 
-    #                                 rank_map[mesh.topology.index_map(tdim).owners])
+    new_topo_im_tdim = df.common.IndexMap(new_comm, 
+                                    mesh.topology.index_map(tdim).size_local, 
+                                    mesh.topology.index_map(tdim).ghosts, 
+                                    rank_map[mesh.topology.index_map(tdim).owners])
     # new_topo.set_index_map(tdim, new_topo_im_tdim)
 
     # new_topo.set_connectivity(mesh.topology.connectivity(0,0), 0, 0)

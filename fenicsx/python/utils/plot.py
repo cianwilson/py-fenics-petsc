@@ -159,6 +159,37 @@ def grids_scalar(scalar, scale=1.0, gather=False):
 
     return grids
 
+def grids_vector(vector, scale=1.0, gather=False):
+    """
+    Return a list of pyvista grids for a vector Function.
+
+    Arguments:
+      * vector      - the dolfinx vector Function to grid
+
+    Keyword Arguments:
+      * scale       - a scalar scale factor that the values are multipled by (default=1.0)
+      * gather      - gather plot to rank 0 (default=False)
+    """
+
+    comm = vector.function_space.mesh.comm
+
+    grids = pyvista_grids(vector, gather=gather)
+
+    imap = vector.function_space.dofmap.index_map
+    nx = imap.size_local + imap.num_ghosts
+    values = np.zeros((nx, 3))
+    values[:, :len(vector)] = vector.x.array.real.reshape((nx, len(vector)))*scale
+
+    if gather:
+        values_g = comm.gather(values, root=0)
+    else:
+        values_g = [values]
+    
+    for r, grid in enumerate(grids):
+        grid[vector.name] = values_g[r]
+
+    return grids
+
 def plot_scalar(scalar, scale=1.0, plotter=None, gather=False, **pv_kwargs):
     """
     Plot a dolfinx scalar Function using pyvista.
@@ -332,22 +363,7 @@ def plot_vector(vector, scale=1.0, plotter=None, gather=False, **pv_kwargs):
       * **pv_kwargs - kwargs for adding the mesh to the plotter
     """
 
-    comm = vector.function_space.mesh.comm
-
-    grids = pyvista_grids(vector, gather=gather)
-
-    imap = vector.function_space.dofmap.index_map
-    nx = imap.size_local + imap.num_ghosts
-    values = np.zeros((nx, 3))
-    values[:, :len(vector)] = vector.x.array.real.reshape((nx, len(vector)))*scale
-
-    if gather:
-        values_g = comm.gather(values, root=0)
-    else:
-        values_g = [values]
-
-    for r, grid in enumerate(grids):
-        grid[vector.name] = values_g[r]
+    grids = grids_vector(vector, scale=scale, gather=gather)
     
     if len(grids) > 0 and plotter is None: plotter = pv.Plotter()
 
@@ -375,23 +391,10 @@ def plot_vector_glyphs(vector, factor=1.0, scale=1.0, plotter=None, gather=False
       * **pv_kwargs - kwargs for adding the mesh to the plotter
     """
 
-    comm = vector.function_space.mesh.comm
-
-    grids = pyvista_grids(vector, gather=gather)
-
-    imap = vector.function_space.dofmap.index_map
-    nx = imap.size_local + imap.num_ghosts
-    values = np.zeros((nx, 3))
-    values[:, :len(vector)] = vector.x.array.real.reshape((nx, len(vector)))*scale
-
-    if gather:
-        values_g = comm.gather(values, root=0)
-    else:
-        values_g = [values]
+    grids = grids_vector(vector, scale=scale, gather=gather)
 
     glyphs_g = []
     for r, grid in enumerate(grids):
-        grid[vector.name] = values_g[r]
         geom = pv.Arrow()
         glyphs_g.append(grid.glyph(orient=vector.name, factor=factor, geom=geom))
     

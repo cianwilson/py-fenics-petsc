@@ -31,7 +31,7 @@ class Problem:
     def reset(self):
         for attr in [
                     '_mesh', '_Vs', '_x',
-                    '_u_i', '_u_a', '_u_t', '_bcs', 
+                    '_u_i', '_u_a', '_u_t', '_bcs', '_ns', 
                     '_F', '_JF', '_Fvec', '_JFmat', 
                     '_ds', '_dS', '_dx', 
                     '_u_vis', '_vtxs'
@@ -110,6 +110,12 @@ class Problem:
         if not hasattr(self, '_bcs'):
             self._bcs = [[]]
         return self._bcs
+    
+    @property
+    def ns(self):
+        if not hasattr(self, '_ns'):
+            self._ns = None
+        return self._ns
 
     @property
     def F(self):
@@ -316,6 +322,10 @@ class SNESProblemNest(ProblemNest):
         A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
         A.assemble()
 
+        if self.ns is not None:
+            assert(self.ns.test(A))
+            A.setNullSpace(self.ns)
+
         return True # same non-zero pattern
     
     @property
@@ -454,6 +464,10 @@ class TSProblemNest(SNESProblemNest):
         A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
         A.assemble()
 
+        if self.ns is not None:
+            assert(self.ns.test(A))
+            A.setNullSpace(self.ns)
+        
         return True # same non-zero pattern
     
     @property

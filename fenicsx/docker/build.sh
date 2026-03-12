@@ -13,6 +13,7 @@ usage() {
     echo "                          which is then *always* suffixed by <target>[-debug][-<current platform>] if no platforms are specified)" 1>&2
     echo "  -b: base image to build on (defaults to ghcr.io/straboeng/fenicsx:dolfinx-v0.10.0.post4-fenicsx[-debug][-<current platform>])" 1>&2
     echo "  -p: comma separated list of platforms (defaults to current platform)" 1>&2
+    echo "  -d: build with debugging enabled and add -debug suffix to the default tag and base names (defaults to false)" 1>&2
 }
 
 error() {
