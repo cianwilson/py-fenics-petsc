@@ -5,6 +5,7 @@ import ufl
 from petsc4py import PETSc
 
 class Problem:
+    """A base problem class"""
     def __init__(self, **kwargs):
         self.update(**kwargs)
     
@@ -255,6 +256,7 @@ class Problem:
 #####################################################
 
 class ProblemNest(Problem):
+    """A base problem class assuming nested matrices and vectors"""
     @property
     def Fvec(self):
         if not hasattr(self, '_Fvec'):
@@ -285,6 +287,7 @@ class ProblemNest(Problem):
 #####################################################
 
 class SNESProblemNest(ProblemNest):
+    """A problem class for solving nonlinear problems with SNES assuming nested matrices and vectors."""
     def reset(self):
         super().reset()
         for attr in [
@@ -407,6 +410,7 @@ class SNESProblemNest(ProblemNest):
 #####################################################
 
 class TSProblemNest(SNESProblemNest):
+    """A problem class for solving time-dependent nonlinear problems with TS assuming nested matrices and vectors."""
 
     def reset(self):
         super().reset()
