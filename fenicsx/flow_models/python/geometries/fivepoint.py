@@ -4,7 +4,7 @@ import gmsh
 basedir = ''
 if "__file__" in globals(): basedir = os.path.dirname(__file__)
 sys.path.append(os.path.join(basedir, os.path.pardir, os.path.pardir, os.path.pardir, 'python'))
-from petsc import Problem
+from petsc.problems import Problem
 
 class ReservoirGeometry2D(Problem):
     @property
