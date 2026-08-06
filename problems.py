@@ -271,7 +271,7 @@ class ProblemNest(Problem):
     @property
     def JFmat(self):
         if not hasattr(self, '_JFmat'):
-            self._JFmat = df.fem.petsc.create_matrix(df.fem.form(self.JF), kind=PETSc.Mat.Type.NEST)
+            self._JFmat = df.fem.petsc.create_matrix(df.fem.form(self.JF, entity_maps=self.entity_maps), kind=PETSc.Mat.Type.NEST)
         return self._JFmat
     
     @property
@@ -319,7 +319,7 @@ class SNESProblemNest(ProblemNest):
 
         for f_sub in f.getNestSubVecs():
             with f_sub.localForm() as f_sub_loc: f_sub_loc.set(0.0)
-        f = df.fem.petsc.assemble_vector(f, df.fem.form(self.F))
+        f = df.fem.petsc.assemble_vector(f, df.fem.form(self.F, entity_maps=self.entity_maps))
         for f_sub in f.getNestSubVecs():
             f_sub.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
         df.fem.petsc.set_bc(f, self.bcs, alpha=0.0)
@@ -328,7 +328,7 @@ class SNESProblemNest(ProblemNest):
         self.Vec2Function(x, self.u_i)
 
         A.zeroEntries()
-        A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
+        A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF, entity_maps=self.entity_maps), bcs=[bc for bcs in self.bcs for bc in bcs])
         A.assemble()
 
         if self.ns is not None:
@@ -467,7 +467,7 @@ class TSProblemNest(SNESProblemNest):
 
         for f_sub in f.getNestSubVecs():
             with f_sub.localForm() as f_sub_loc: f_sub_loc.set(0.0)
-        f = df.fem.petsc.assemble_vector(f, df.fem.form(self.F))
+        f = df.fem.petsc.assemble_vector(f, df.fem.form(self.F, entity_maps=self.entity_maps))
         for f_sub in f.getNestSubVecs():
             f_sub.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
         df.fem.petsc.set_bc(f, self.bcs, alpha=0.0)
@@ -479,7 +479,7 @@ class TSProblemNest(SNESProblemNest):
         self.a_c.value = a
 
         A.zeroEntries()
-        A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF), bcs=[bc for bcs in self.bcs for bc in bcs])
+        A = df.fem.petsc.assemble_matrix(A, df.fem.form(self.JF, entity_maps=self.entity_maps), bcs=[bc for bcs in self.bcs for bc in bcs])
         A.assemble()
 
         if self.ns is not None:
