@@ -222,7 +222,9 @@ class Problem:
                     u_vis : list[df.fem.Function]=None, 
                     suffix : str=''):
         lu_vis = self.u_vis if u_vis is None else u_vis
-        meshes = list(set([u.function_space.mesh for u in lu_vis]))
+        # unique meshes in order of first appearance (not a set, whose order can differ between
+        # processes, causing the collective VTXWriter creation to mix up files in parallel)
+        meshes = list(dict.fromkeys([u.function_space.mesh for u in lu_vis]))
         meshnames = [mesh.name for mesh in meshes]
         vtxs = {mesh:None for mesh in meshes}
         if hasattr(self, 'output_basepath') and self.output_basepath is not None:
@@ -538,8 +540,12 @@ class TSProblemNest(SNESProblemNest):
             # (found by trial and error, no explanation yet)
             self.Vec2Function(x.copy(), self.u_i)
             self.output(t=ts.getTime())
+            self.last_vis_output_step = ts.getStepNumber()
             if self.vis_output_period is not None:
-                self.last_vis_output_time += self.vis_output_period
+                # advance by a whole number of periods in case the timestep spanned several
+                # (otherwise every subsequent timestep is output until last catches up)
+                t = ts.getTime()
+                self.last_vis_output_time += self.vis_output_period*((t - self.last_vis_output_time)//self.vis_output_period)
 
     @property
     def ts(self):
@@ -601,4 +607,13 @@ class TSProblemNest(SNESProblemNest):
 
         self.output(t=0.0)
         self.last_vis_output_time = 0.0
+        self.last_vis_output_step = 0
         self.ts.solve(self.x)
+
+        # u_i is only updated when output is performed in tsPostStep so make sure it holds the final 
+        # solution, and output that if it wasn't already
+        x = self.ts.getSolution()
+        self.Vec2Function(x.copy(), self.u_i)
+        if self.ts.getStepNumber() != self.last_vis_output_step:
+            self.output(t=self.ts.getTime())
+            self.last_vis_output_step = self.ts.getStepNumber()
