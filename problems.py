@@ -64,9 +64,11 @@ def parse_petsc_options(tokens):
 class Problem:
     """A base problem class"""
     def __init__(self, **kwargs):
+        """Initialize the problem, setting any allowed input parameters given as kwargs (see update)."""
         self.update(**kwargs)
     
     def __del__(self):
+        """Close any open visualization writers and diagnostics file."""
         if hasattr(self, '_vtxs'): 
             for vtx in self._vtxs.values(): 
                 if vtx is not None: vtx.close()
@@ -74,9 +76,24 @@ class Problem:
     
     @property
     def allowed_input_parameters(self):
+        """
+        Input parameters allowed by this class:
+          - output_basepath:   base path of output files (default None, no output)
+          - comm:              MPI communicator (default MPI.COMM_WORLD)
+          - vis_e:             element used to interpolate the solution for visualization output
+                               (default ('Lagrange', 1))
+          - checkpoint_output: whether to write checkpoints of the solution (default False, requires
+                               output_basepath)
+        """
         return ('output_basepath', 'comm', 'vis_e', 'checkpoint_output')
 
     def update(self, **kwargs):
+        """
+        Update the problem parameters, resetting any derived attributes (see reset), setting the
+        defaults and then any allowed input parameters (see allowed_input_parameters) given as kwargs.
+
+        Derived classes should set their own defaults before calling this.
+        """
         self.reset()
 
         self.output_basepath = None
@@ -89,6 +106,7 @@ class Problem:
                 setattr(self, k, v)
 
     def reset(self):
+        """Delete cached attributes (e.g. function spaces, functions, forms and output writers) so that they are recreated when next accessed."""
         for attr in [
                     '_mesh', '_Vs', '_x',
                     '_u_i', '_u_a', '_u_t', '_bcs', '_ns', 
@@ -100,12 +118,14 @@ class Problem:
 
     @property
     def meshdata(self):
+        """The mesh data (mesh and tags) of the problem (must be implemented by derived classes)."""
         if not hasattr(self, '_meshdata'):
             raise NotImplementedError("meshdata not implemented")
         return self._meshdata
     
     @property
     def entity_maps(self):
+        """Entity maps between meshes used when assembling forms involving functions on multiple meshes (None if not set by meshdata)."""
         if not hasattr(self, '_entity_maps') or self._entity_maps is None:
             _ = self.meshdata
             if not hasattr(self, '_entity_maps'): self._entity_maps = None
@@ -113,40 +133,49 @@ class Problem:
 
     @meshdata.setter
     def meshdata(self, i):
+        """Set the mesh data of the problem."""
         self._meshdata = i
     
     @property
     def mesh(self):
+        """The mesh of the problem."""
         return self.meshdata.mesh
     
     @property
     def cell_tags(self):
+        """The cell tags of the mesh."""
         return self.meshdata.cell_tags
     
     @property
     def facet_tags(self):
+        """The facet tags of the mesh."""
         return self.meshdata.facet_tags
     
     @property
     def ridge_tags(self):
+        """The ridge tags of the mesh."""
         return self.meshdata.ridge_tags
     
     @property
     def peak_tags(self):
+        """The peak tags of the mesh."""
         return self.meshdata.peak_tags
     
     @property
     def Vs(self):
+        """List of the function spaces of the solution fields (must be implemented by derived classes, None for non-function fields)."""
         if not hasattr(self, '_Vs'):
             raise NotImplementedError("Vs not implemented")
         return self._Vs
     
     @property
     def u_i(self):
+        """List of the solution (iterate) functions, one per function space in Vs."""
         if not hasattr(self, '_u_i'): self._u_i = self.create_u_i()
         return self._u_i
     
     def create_u_i(self, prefix : str=''):
+        """Create a list of zero-initialized functions, one per function space in Vs, named <prefix>u%<i>."""
         u_i = [df.fem.Function(V) if V is not None else 0.0 for V in self.Vs]
         for i, u in enumerate(u_i):
             if hasattr(u, 'x'): u.x.array[:] = 0.0
@@ -155,102 +184,125 @@ class Problem:
     
     @property
     def u_a(self):
+        """List of the trial functions, one per function space in Vs (None for non-function fields)."""
         if not hasattr(self, '_u_a'):
             self._u_a = [ufl.TrialFunction(V) if V is not None else None for V in self.Vs]
         return self._u_a
     
     @property
     def u_t(self):
+        """List of the test functions, one per function space in Vs (None for non-function fields)."""
         if not hasattr(self, '_u_t'):
             self._u_t = [ufl.TestFunction(V) if V is not None else None for V in self.Vs]
         return self._u_t
     
     @property
     def bcs(self):
+        """List (per solution field) of lists of Dirichlet boundary conditions (default none)."""
         if not hasattr(self, '_bcs'):
             self._bcs = [[]]
         return self._bcs
     
     def apply_bcs(self):
+        """Set the Dirichlet boundary condition values in the solution functions (u_i)."""
         for u, bcs in zip(self.u_i, self.bcs):
             for bc in bcs:
                 bc.set(u.x.array)
     
     @property
     def ns(self):
+        """The nullspace of the Jacobian (default None)."""
         if not hasattr(self, '_ns'):
             self._ns = None
         return self._ns
 
     @property
     def F(self):
+        """List of the residual forms, one per solution field (must be implemented by derived classes)."""
         if not hasattr(self, '_F'):
             raise NotImplementedError("F not implemented")
         return self._F
     
     @property
     def JF(self):
+        """Nested list of the Jacobian forms of the residuals (must be implemented by derived classes)."""
         if not hasattr(self, '_JF'):
             raise NotImplementedError("JF not implemented")
         return self._JF
     
     @property
     def Fvec(self):
+        """The residual vector (must be implemented by derived classes)."""
         if not hasattr(self, '_Fvec'):
             raise NotImplementedError("Fvec not implemented")
         return self._Fvec
     
     @property
     def JFmat(self):
+        """The Jacobian matrix (must be implemented by derived classes)."""
         if not hasattr(self, '_JFmat'):
             raise NotImplementedError("JFmat not implemented")
         return self._JFmat
     
     def formFunction(self, *args):
+        """Callback assembling the residual (must be implemented by derived classes)."""
         raise NotImplementedError("formFunction not implemented")
     
     def formJacobian(self, *args):
+        """Callback assembling the Jacobian (must be implemented by derived classes)."""
         raise NotImplementedError("formJacobian not implemented")
     
     def solve(self, **kwargs):
+        """Solve the problem (must be implemented by derived classes)."""
         raise NotImplementedError("solve not implemented")
 
     @property
     def ds(self):
+        """Exterior facet integration measure using the facet tags as subdomain data."""
         if not hasattr(self, '_ds'):
             self._ds = ufl.Measure('ds', domain=self.mesh, subdomain_data=self.facet_tags)
         return self._ds
     
     @property
     def dS(self):
+        """Interior facet integration measure using the facet tags as subdomain data."""
         if not hasattr(self, '_dS'):
             self._dS = ufl.Measure('dS', domain=self.mesh, subdomain_data=self.facet_tags)
         return self._dS
     
     @property
     def dx(self):
+        """Cell integration measure using the cell tags as subdomain data."""
         if not hasattr(self, '_dx'):
             self._dx = ufl.Measure('dx', domain=self.mesh, subdomain_data=self.cell_tags)
         return self._dx
     
     @property
     def dr(self):
+        """Ridge integration measure using the ridge tags as subdomain data."""
         if not hasattr(self, '_dr'):
             self._dr = ufl.Measure('dr', domain=self.mesh, subdomain_data=self.ridge_tags)
         return self._dr
     
     @property
     def dP(self):
+        """Point (peak) integration measure using the peak tags as subdomain data."""
         if not hasattr(self, '_dP'):
             self._dP = ufl.Measure('dP', domain=self.mesh, subdomain_data=self.peak_tags)
         return self._dP
     
     @property
     def u_vis(self):
+        """List of the functions the solution (u_i) is interpolated into for visualization output (see create_u_vis)."""
         if not hasattr(self, '_u_vis'): self._u_vis = self.create_u_vis()
         return self._u_vis
     
     def create_u_vis(self, u_i : list=None, prefix : str=''):
+        """
+        Create a list of functions in the visualization element (vis_e, or DG0 on 0-dimensional meshes)
+        on the same meshes and with the same value shapes as the functions in u_i (or those supplied),
+        named <prefix><name of u>.
+        """
         lu_i = self.u_i if u_i is None else u_i
         u_vis = []
         for i, u in enumerate(lu_i):
@@ -274,6 +326,7 @@ class Problem:
     
     @property
     def vtxs(self):
+        """Dictionary of the visualization output writers for each mesh of u_vis (see create_vtxs)."""
         if not hasattr(self, '_vtxs'): self._vtxs = self.create_vtxs()
         return self._vtxs
     
@@ -304,6 +357,11 @@ class Problem:
     def create_vtxs(self, 
                     u_vis : list[df.fem.Function]=None, 
                     suffix : str=''):
+        """
+        Create a dictionary of VTXWriters, one per unique mesh of the visualization functions (u_vis, or
+        those supplied), writing to <output_basepath>[_<meshname>]<suffix>.bp (None if output_basepath is
+        None).
+        """
         lu_vis = self.u_vis if u_vis is None else u_vis
         vtxs = {mesh:None for mesh in dict.fromkeys([u.function_space.mesh for u in lu_vis])}
         for mesh, filename in self.output_filenames(lu_vis, suffix=suffix).items():
@@ -316,6 +374,11 @@ class Problem:
                u_i : list=None, 
                u_vis : list[df.fem.Function]=None, 
                t : float=0.0):
+        """
+        Interpolate the solution functions (u_i, or those supplied) into the visualization functions
+        (u_vis, or those supplied) and write them at time t using the visualization writers (vtxs, or
+        those supplied).
+        """
         lvtxs = self.vtxs if vtxs is None else vtxs
         if not isinstance(lvtxs, dict): lvtxs = {self.mesh : vtxs}
 
@@ -474,24 +537,28 @@ class ProblemNest(Problem):
     """A base problem class assuming nested matrices and vectors"""
     @property
     def Fvec(self):
+        """The nested residual vector, with a block per function space in Vs."""
         if not hasattr(self, '_Fvec'):
             self._Fvec = df.cpp.fem.petsc.create_vector_nest([(V.dofmap.index_map, V.dofmap.index_map_bs) for V in self.Vs])
         return self._Fvec
     
     @property
     def JFmat(self):
+        """The nested Jacobian matrix, created from the Jacobian forms (JF)."""
         if not hasattr(self, '_JFmat'):
             self._JFmat = df.fem.petsc.create_matrix(df.fem.form(self.JF, entity_maps=self.entity_maps), kind=PETSc.Mat.Type.NEST)
         return self._JFmat
     
     @property
     def x(self):
+        """The nested solution vector, wrapping the solution functions (u_i)."""
         if not hasattr(self, '_x'):
             self._x = PETSc.Vec().createNest([df.la.petsc.create_vector_wrap(u.x) for u in self.u_i], 
                                              comm=self.comm)
         return self._x
     
     def Vec2Function(self, x, u_i):
+        """Copy the blocks of the nested vector x into the functions u_i (or the first entry of non-function fields)."""
         xs = x.getNestSubVecs()
         for i, x_sub in enumerate(xs):
             if hasattr(u_i[i], 'x'):
@@ -505,6 +572,7 @@ class ProblemNest(Problem):
 class SNESProblemNest(ProblemNest):
     """A problem class for solving nonlinear problems with SNES assuming nested matrices and vectors."""
     def reset(self):
+        """Delete cached attributes, including the SNES solver and its monitor output."""
         super().reset()
         for attr in [
                     '_snes', '_snes_vtxs', '_snes_vtx_i', '_snes_u_vis',
@@ -512,12 +580,14 @@ class SNESProblemNest(ProblemNest):
             if hasattr(self, attr): delattr(self, attr)
 
     def __del__(self):
+        """Close any open writers, including those of the SNES monitor."""
         super().__del__()
         if hasattr(self, '_snes_vtxs'): 
             for vtx in self._snes_vtxs.values(): vtx.close()
 
     @property
     def JF(self):
+        """Nested list of the Jacobian forms, the derivatives of the residuals (F) with respect to the solution fields."""
         if not hasattr(self, '_JF'):
             F = self.F
             self._JF = [[ufl.derivative(F[i], self.u_i[j], self.u_a[j]) if F[i] is not None and self.u_a[j] is not None else None for j in range(len(self.u_i))] 
@@ -525,6 +595,7 @@ class SNESProblemNest(ProblemNest):
         return self._JF
 
     def formFunction(self, snes, x, f):
+        """SNES callback assembling the nested residual f at the solution x (applying the boundary conditions)."""
         self.Vec2Function(x, self.u_i)
 
         for f_sub in f.getNestSubVecs():
@@ -535,6 +606,7 @@ class SNESProblemNest(ProblemNest):
         df.fem.petsc.set_bc(f, self.bcs, alpha=0.0)
 
     def formJacobian(self, snes, x, A, B):
+        """SNES callback assembling the nested Jacobian A at the solution x (applying the boundary conditions and nullspace)."""
         self.Vec2Function(x, self.u_i)
 
         A.zeroEntries()
@@ -549,6 +621,7 @@ class SNESProblemNest(ProblemNest):
     
     @property
     def snes_u_vis(self):
+        """List of the visualization functions used by the SNES monitor (iterated solutions, updates and residuals)."""
         if not hasattr(self, '_snes_u_vis'): 
             self._snes_u_vis = []
             # the order of prefixes here has to match snesMonitor
@@ -558,21 +631,28 @@ class SNESProblemNest(ProblemNest):
     
     @property
     def snes_vtxs(self):
+        """Dictionary of the visualization writers used by the SNES monitor (with suffix _snes)."""
         if not hasattr(self, '_snes_vtxs'): 
             self._snes_vtxs = self.create_vtxs(u_vis=self.snes_u_vis, suffix='_snes')
         return self._snes_vtxs
     
     @property
     def snes_vtx_i(self):
+        """Index of the SNES monitor output."""
         if not hasattr(self, '_snes_vtx_i'): self._snes_vtx_i = 0
         return self._snes_vtx_i
     
     @snes_vtx_i.setter
     def snes_vtx_i(self, i):
+        """Set the index of the SNES monitor output."""
         self._snes_vtx_i = i
     
     @property
     def snes(self):
+        """
+        The SNES solver (Newton line search with a direct MUMPS LU solve by default), configured with
+        the residual and Jacobian callbacks and from the PETSc options database.
+        """
         if not hasattr(self, '_snes'):
             self._snes = PETSc.SNES().create(comm=self.comm)
             self._snes.setFunction(self.formFunction, self.Fvec)
@@ -590,6 +670,7 @@ class SNESProblemNest(ProblemNest):
         return self._snes
     
     def snesMonitor(self, snes, iter, fnorm):
+        """SNES monitor callback writing the iterated solution, update and residual at each iteration to the SNES visualization output."""
         print('in snesMonitor')
         # import ipdb; ipdb.set_trace()
         u_i = self.create_u_i(prefix='iterated_')
@@ -603,11 +684,22 @@ class SNESProblemNest(ProblemNest):
         self.snes_vtx_i += 1
     
     def reset_snes(self):
+        """Destroy the SNES solver so that it is recreated (e.g. with new options) when next accessed."""
         if hasattr(self, '_snes'):
             self._snes.destroy()
             delattr(self, '_snes')
 
     def solve(self, petsc_options={}, monitor : bool=False):
+        """
+        Solve the nonlinear problem using SNES.
+
+        Arguments:
+          * petsc_options - dictionary of PETSc options (without the leading -) to set before solving
+          * monitor       - whether to write visualization output of each SNES iteration (default False)
+
+        Visualization output is written before (t=0) and after (t=1) the solve and, if requested, a
+        checkpoint and a row of diagnostics are written after it.
+        """
         self.check_output_parameters()
         self.reset_snes()
 
@@ -635,11 +727,25 @@ class TSProblemNest(SNESProblemNest):
     
     @property
     def allowed_input_parameters(self):
+        """
+        Input parameters allowed by this class (in addition to those of the base classes):
+          - vis_output_period_timesteps:        number of timesteps between visualization outputs
+                                                (default 1), used if vis_output_period is None
+          - vis_output_period:                  time between visualization outputs (default None)
+          - checkpoint_output_period_timesteps: number of timesteps between checkpoints, used if
+                                                checkpoint_output_period is None (default None, only
+                                                checkpoint at the end)
+          - checkpoint_output_period:           time between checkpoints (default None)
+          - diagnostics_period_timesteps:       number of timesteps between diagnostics outputs
+                                                (default 1), used if diagnostics_period is None
+          - diagnostics_period:                 time between diagnostics outputs (default None)
+        """
         return super().allowed_input_parameters + ('vis_output_period_timesteps', 'vis_output_period', 
                                                    'checkpoint_output_period_timesteps', 'checkpoint_output_period',
                                                    'diagnostics_period_timesteps', 'diagnostics_period')
     
     def update(self, **kwargs):
+        """Update the problem parameters, setting the defaults of the output periods (see allowed_input_parameters)."""
         self.vis_output_period_timesteps = 1
         self.vis_output_period = None
         self.last_vis_output_time = 0.0
@@ -669,6 +775,7 @@ class TSProblemNest(SNESProblemNest):
             raise ValueError("diagnostics period set but output_basepath is None")
 
     def reset(self):
+        """Delete cached attributes, including the TS solver and time derivative functions."""
         super().reset()
         for attr in [
                     '_u_dot',
@@ -680,17 +787,20 @@ class TSProblemNest(SNESProblemNest):
 
     @property
     def a_c(self):
+        """Constant holding the shift (a) of the implicit Jacobian, d(F)/d(u) + a*d(F)/d(u_dot), set by the TS."""
         if not hasattr(self, '_a_c'):
             self._a_c = df.fem.Constant(self.mesh, df.default_scalar_type(-666.0))
         return self._a_c
     
     @property
     def u_dot(self):
+        """List of the time derivative functions, one per function space in Vs."""
         if not hasattr(self, '_u_dot'): self._u_dot = self.create_u_i(prefix='dot_')
         return self._u_dot
     
     @property
     def JF(self):
+        """Nested list of the implicit Jacobian forms, a*d(F)/d(u_dot) + d(F)/d(u), with respect to the solution fields."""
         if not hasattr(self, '_JF'):
             F = self.F
             self._JF = [[self.a_c*ufl.derivative(F[i], self.u_dot[j], self.u_a[j]) + ufl.derivative(F[i], self.u_i[j], self.u_a[j]) if F[i] is not None and self.u_a[j] is not None else None for j in range(len(self.u_i))] 
@@ -698,12 +808,15 @@ class TSProblemNest(SNESProblemNest):
         return self._JF
 
     def formFunction(self, snes, x, f):
+        """Not used by TS problems (see formIFunction)."""
         raise NotImplementedError("formFunction not implemented")
     
     def formJacobian(self, snes, x, A, B):
+        """Not used by TS problems (see formIJacobian)."""
         raise NotImplementedError("formJacobian not implemented")
 
     def formIFunction(self, ts, t, x, xdot, f):
+        """TS callback assembling the nested implicit residual f at the solution x and its time derivative xdot."""
         self.Vec2Function(x, self.u_i)
         self.Vec2Function(xdot, self.u_dot)
 
@@ -715,6 +828,7 @@ class TSProblemNest(SNESProblemNest):
         df.fem.petsc.set_bc(f, self.bcs, alpha=0.0)
 
     def formIJacobian(self, ts, t, x, xdot, a, A, B):
+        """TS callback assembling the nested implicit Jacobian A at x and xdot with shift a."""
         self.Vec2Function(x, self.u_i)
         self.Vec2Function(xdot, self.u_dot)
 
@@ -732,14 +846,17 @@ class TSProblemNest(SNESProblemNest):
     
     @property
     def ts_step_stage_i(self):
+        """Index of the stage within the current timestep (used for SNES monitor output)."""
         if not hasattr(self, '_ts_step_stage_i'): self._ts_step_stage_i = 0
         return self._ts_step_stage_i
     
     @ts_step_stage_i.setter
     def ts_step_stage_i(self, i):
+        """Set the index of the stage within the current timestep."""
         self._ts_step_stage_i = i
 
     def tsPreStep(self, ts):
+        """TS pre-step callback, setting up the SNES monitor output of the timestep if requested."""
         #print('in tsPreStep', flush=True)
         self.ts_step_stage_i = -1
         self.snes_vtx_i = 0
@@ -779,6 +896,10 @@ class TSProblemNest(SNESProblemNest):
         return last + period*((t - last)//period)
 
     def tsPostStep(self, ts):
+        """
+        TS post-step callback, updating the solution functions (u_i) and writing visualization output,
+        checkpoints and diagnostics if due according to their periods.
+        """
         vis = self.perform_action(self.vis_output_period, 
                                   self.last_vis_output_time, 
                                   self.vis_output_period_timesteps)
@@ -820,6 +941,10 @@ class TSProblemNest(SNESProblemNest):
 
     @property
     def ts(self):
+        """
+        The TS solver (BDF with a direct MUMPS LU solve by default), configured with the implicit
+        residual and Jacobian callbacks, pre- and post-step callbacks and from the PETSc options database.
+        """
         if not hasattr(self, '_ts'):
             self._ts = PETSc.TS().create(comm=self.comm)
             self._ts.setIFunction(self.formIFunction, self.Fvec)
@@ -849,11 +974,13 @@ class TSProblemNest(SNESProblemNest):
     
     @property
     def snes(self):
+        """The SNES solver of the TS."""
         if not hasattr(self, '_snes'):
             self._snes = self.ts.getSNES()
         return self._snes
 
     def reset_ts(self):
+        """Destroy the TS solver so that it is recreated (e.g. with new options) when next accessed."""
         if hasattr(self, '_ts'):
             if hasattr(self, '_snes'): delattr(self, '_snes')
             self._ts.destroy()
@@ -867,6 +994,20 @@ class TSProblemNest(SNESProblemNest):
               checkpoint_output_period : float=None,
               diagnostics_period_timesteps : int=None,
               diagnostics_period : float=None):
+        """
+        Integrate the time-dependent problem using TS from the current solution (u_i) at t=0.
+
+        Arguments:
+          * petsc_options - dictionary of PETSc options (without the leading -) to set before solving
+                            (e.g. ts_max_time and ts_dt)
+          * snes_monitor  - whether to write visualization output of each SNES iteration (default False)
+          * the remaining arguments override the corresponding input parameters if not None (see
+            allowed_input_parameters and Problem.allowed_input_parameters)
+
+        Visualization output and diagnostics are written at the start, periodically and at the end, and
+        checkpoints (if checkpoint_output) periodically (including the start) if a checkpoint period is
+        set and always at the end.  On return u_i holds the final solution.
+        """
         self.reset_ts()
         self.snes_monitor = snes_monitor
 
