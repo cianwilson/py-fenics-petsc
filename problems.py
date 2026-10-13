@@ -4,6 +4,32 @@ from mpi4py import MPI
 import ufl
 from petsc4py import PETSc
 
+def read_checkpoint_function(filename, 
+                             name : str, 
+                             element, 
+                             comm : MPI.Intracomm=MPI.COMM_WORLD, 
+                             time : float=None):
+    """
+    Read the function name, written by Problem.write_checkpoint to the checkpoint file filename, along with its mesh, using adios4dolfinx.
+
+    Arguments:
+      * filename - checkpoint file (e.g. <output_basepath>[_<meshname>]_checkpoint.bp)
+      * name     - name of the function
+      * element  - element of the function space the function was written in (e.g. ("Lagrange", 2))
+      * comm     - MPI communicator to read the mesh on (default=MPI.COMM_WORLD)
+      * time     - time to read the function at (default=None, the last time written)
+
+    Returns:
+      * u        - the function (on a new mesh read from the checkpoint file)
+    """
+    import adios4dolfinx
+    mesh = adios4dolfinx.read_mesh(filename, comm)
+    u = df.fem.Function(df.fem.functionspace(mesh, element))
+    u.name = name
+    if time is None: time = adios4dolfinx.read_timestamps(filename, comm, name)[-1]
+    adios4dolfinx.read_function(filename, u, time=time, name=name)
+    return u
+
 class Problem:
     """A base problem class"""
     def __init__(self, **kwargs):
@@ -16,7 +42,7 @@ class Problem:
     
     @property
     def allowed_input_parameters(self):
-        return ('output_basepath', 'comm', 'vis_e')
+        return ('output_basepath', 'comm', 'vis_e', 'checkpoint_output')
 
     def update(self, **kwargs):
         self.reset()
@@ -24,6 +50,7 @@ class Problem:
         self.output_basepath = None
         self.comm = MPI.COMM_WORLD
         self.vis_e = ('Lagrange', 1)
+        self.checkpoint_output = False
 
         for k, v in kwargs.items():
             if k in self.allowed_input_parameters and hasattr(self, k):
@@ -35,7 +62,7 @@ class Problem:
                     '_u_i', '_u_a', '_u_t', '_bcs', '_ns', 
                     '_F', '_JF', '_Fvec', '_JFmat', 
                     '_ds', '_dS', '_dx', 
-                    '_u_vis', '_vtxs'
+                    '_u_vis', '_vtxs', '_checkpoint_filenames'
                     ]:
             if hasattr(self, attr): delattr(self, attr)
 
@@ -218,25 +245,38 @@ class Problem:
         if not hasattr(self, '_vtxs'): self._vtxs = self.create_vtxs()
         return self._vtxs
     
-    def create_vtxs(self, 
-                    u_vis : list[df.fem.Function]=None, 
-                    suffix : str=''):
-        lu_vis = self.u_vis if u_vis is None else u_vis
+    def output_filenames(self, 
+                         functions : list[df.fem.Function], 
+                         suffix : str=''):
+        """
+        Return a dictionary of output filenames (without extension) for each unique mesh of the 
+        given functions, based on output_basepath with the given suffix, and including the mesh 
+        name if there is more than one mesh.  The dictionary is empty if output_basepath is None.
+        """
         # unique meshes in order of first appearance (not a set, whose order can differ between
-        # processes, causing the collective VTXWriter creation to mix up files in parallel)
-        meshes = list(dict.fromkeys([u.function_space.mesh for u in lu_vis]))
+        # processes, causing collective file creation to mix up files in parallel)
+        meshes = list(dict.fromkeys([u.function_space.mesh for u in functions]))
         meshnames = [mesh.name for mesh in meshes]
-        vtxs = {mesh:None for mesh in meshes}
+        filenames = {}
         if hasattr(self, 'output_basepath') and self.output_basepath is not None:
             filename = str(self.output_basepath) + suffix
             for m, mesh in enumerate(meshes):
-                if len(vtxs) > 1:
+                if len(meshes) > 1:
                     meshname = mesh.name
                     if meshnames.count(meshname) > 1:
                         meshname = meshname + '%' + repr(meshnames[:m].count(meshname))
                     filename = str(self.output_basepath) + '_' + meshname + suffix
-                u_vis_mesh = [u for u in lu_vis if u.function_space.mesh == mesh]
-                if len(u_vis_mesh) > 0: vtxs[mesh] = df.io.VTXWriter(self.comm, filename+'.bp', u_vis_mesh)
+                filenames[mesh] = filename
+        return filenames
+
+    def create_vtxs(self, 
+                    u_vis : list[df.fem.Function]=None, 
+                    suffix : str=''):
+        lu_vis = self.u_vis if u_vis is None else u_vis
+        vtxs = {mesh:None for mesh in dict.fromkeys([u.function_space.mesh for u in lu_vis])}
+        for mesh, filename in self.output_filenames(lu_vis, suffix=suffix).items():
+            u_vis_mesh = [u for u in lu_vis if u.function_space.mesh == mesh]
+            if len(u_vis_mesh) > 0: vtxs[mesh] = df.io.VTXWriter(self.comm, filename+'.bp', u_vis_mesh)
         return vtxs
 
     def output(self, 
@@ -259,6 +299,49 @@ class Problem:
         for mesh, vtx in lvtxs.items():
             if vtx is not None:
                 vtx.write(t)
+
+    def check_output_parameters(self):
+        """
+        Raise a ValueError if output has been requested that can't be written because 
+        output_basepath is None.
+        """
+        if self.checkpoint_output and self.output_basepath is None:
+            raise ValueError("checkpoint_output requested but output_basepath is None")
+
+    @property
+    def checkpoint_filenames(self):
+        """
+        Dictionary of the checkpoint filenames (<output_basepath>[_<meshname>]_checkpoint.bp) for 
+        each mesh of the solution functions (u_i).  On first access the meshes are written to these 
+        files (overwriting any existing files).
+        """
+        if not hasattr(self, '_checkpoint_filenames'):
+            import adios4dolfinx
+            functions = [u for u in self.u_i if hasattr(u, 'function_space')]
+            self._checkpoint_filenames = {mesh: filename+'.bp' for mesh, filename in 
+                                          self.output_filenames(functions, suffix='_checkpoint').items()}
+            for mesh, filename in self._checkpoint_filenames.items():
+                adios4dolfinx.write_mesh(filename, mesh)
+        return self._checkpoint_filenames
+
+    def write_checkpoint(self, 
+                         u_i : list=None, 
+                         t : float=0.0):
+        """
+        Write the solution functions (u_i, or those supplied) to the checkpoint files at time t 
+        using adios4dolfinx (raises a ValueError if output_basepath is None).
+
+        The functions are written in their native function spaces under their names so may be 
+        read back using read_checkpoint_function.
+        """
+        lu_i = self.u_i if u_i is None else u_i
+        if self.output_basepath is None:
+            raise ValueError("cannot write checkpoint as output_basepath is None")
+        import adios4dolfinx
+        for u in lu_i:
+            if hasattr(u, 'function_space'):
+                adios4dolfinx.write_function(self.checkpoint_filenames[u.function_space.mesh], u, 
+                                             time=t, name=u.name)
     
 #####################################################
 
@@ -400,6 +483,7 @@ class SNESProblemNest(ProblemNest):
             delattr(self, '_snes')
 
     def solve(self, petsc_options={}, monitor : bool=False):
+        self.check_output_parameters()
         self.reset_snes()
 
         opts = PETSc.Options()
@@ -409,9 +493,12 @@ class SNESProblemNest(ProblemNest):
 
         if monitor: self.snes.setMonitor(self.snesMonitor)
 
+        if hasattr(self, '_checkpoint_filenames'): delattr(self, '_checkpoint_filenames')
+
         self.output(t=0.0)
         self.snes.solve(x=self.x)
         self.output(t=1.0)
+        if self.checkpoint_output: self.write_checkpoint(t=1.0)
     
 #####################################################
 
@@ -420,13 +507,29 @@ class TSProblemNest(SNESProblemNest):
     
     @property
     def allowed_input_parameters(self):
-        return super().allowed_input_parameters + ('vis_output_period_timesteps', 'vis_output_period')
+        return super().allowed_input_parameters + ('vis_output_period_timesteps', 'vis_output_period', 
+                                                   'checkpoint_output_period_timesteps', 'checkpoint_output_period')
     
     def update(self, **kwargs):
         self.vis_output_period_timesteps = 1
         self.vis_output_period = None
         self.last_vis_output_time = 0.0
+        # if checkpoint_output is True, checkpoints are written every checkpoint_output_period (time)
+        # if set, otherwise every checkpoint_output_period_timesteps if set, and always at the end
+        self.checkpoint_output_period_timesteps = None
+        self.checkpoint_output_period = None
+        self.last_checkpoint_output_time = 0.0
         super().update(**kwargs)
+
+    def check_output_parameters(self):
+        """
+        Raise a ValueError if output has been requested that can't be written because 
+        output_basepath is None (including non-default visualization output periods).
+        """
+        super().check_output_parameters()
+        if self.output_basepath is None and \
+           (self.vis_output_period is not None or self.vis_output_period_timesteps != 1):
+            raise ValueError("visualization output period set but output_basepath is None")
 
     def reset(self):
         super().reset()
@@ -546,6 +649,18 @@ class TSProblemNest(SNESProblemNest):
                 # (otherwise every subsequent timestep is output until last catches up)
                 t = ts.getTime()
                 self.last_vis_output_time += self.vis_output_period*((t - self.last_vis_output_time)//self.vis_output_period)
+        if self.checkpoint_output and \
+           (self.checkpoint_output_period is not None or self.checkpoint_output_period_timesteps is not None) and \
+           self.perform_action(self.checkpoint_output_period, 
+                               self.last_checkpoint_output_time, 
+                               self.checkpoint_output_period_timesteps):
+            x = ts.getSolution()
+            self.Vec2Function(x.copy(), self.u_i)
+            self.write_checkpoint(t=ts.getTime())
+            self.last_checkpoint_output_step = ts.getStepNumber()
+            if self.checkpoint_output_period is not None:
+                t = ts.getTime()
+                self.last_checkpoint_output_time += self.checkpoint_output_period*((t - self.last_checkpoint_output_time)//self.checkpoint_output_period)
 
     @property
     def ts(self):
@@ -590,13 +705,22 @@ class TSProblemNest(SNESProblemNest):
     
     def solve(self, petsc_options={}, snes_monitor : bool=False,
               vis_output_period_timesteps : int=None, 
-              vis_output_period : float=None):
+              vis_output_period : float=None,
+              checkpoint_output : bool=None,
+              checkpoint_output_period_timesteps : int=None, 
+              checkpoint_output_period : float=None):
         self.reset_ts()
         self.snes_monitor = snes_monitor
 
         # only set these options if they've been set by the user to avoid overwriting any options that may have been set as attributes
         if vis_output_period_timesteps is not None: self.vis_output_period_timesteps = vis_output_period_timesteps
         if vis_output_period is not None: self.vis_output_period = vis_output_period
+        if checkpoint_output is not None: self.checkpoint_output = checkpoint_output
+        if checkpoint_output_period_timesteps is not None: self.checkpoint_output_period_timesteps = checkpoint_output_period_timesteps
+        if checkpoint_output_period is not None: self.checkpoint_output_period = checkpoint_output_period
+        self.check_output_parameters()
+        # start new checkpoint files for each solve
+        if hasattr(self, '_checkpoint_filenames'): delattr(self, '_checkpoint_filenames')
 
         opts = PETSc.Options()
         for k,v in petsc_options.items(): opts[k] = v
@@ -608,6 +732,13 @@ class TSProblemNest(SNESProblemNest):
         self.output(t=0.0)
         self.last_vis_output_time = 0.0
         self.last_vis_output_step = 0
+        self.last_checkpoint_output_time = 0.0
+        self.last_checkpoint_output_step = None
+        # checkpoint the initial condition if checkpointing periodically (like visualization output)
+        if self.checkpoint_output and \
+           (self.checkpoint_output_period is not None or self.checkpoint_output_period_timesteps is not None):
+            self.write_checkpoint(t=0.0)
+            self.last_checkpoint_output_step = 0
         self.ts.solve(self.x)
 
         # u_i is only updated when output is performed in tsPostStep so make sure it holds the final 
@@ -617,3 +748,7 @@ class TSProblemNest(SNESProblemNest):
         if self.ts.getStepNumber() != self.last_vis_output_step:
             self.output(t=self.ts.getTime())
             self.last_vis_output_step = self.ts.getStepNumber()
+        # always checkpoint at the end (if checkpointing and not already done)
+        if self.checkpoint_output and self.ts.getStepNumber() != self.last_checkpoint_output_step:
+            self.write_checkpoint(t=self.ts.getTime())
+            self.last_checkpoint_output_step = self.ts.getStepNumber()
