@@ -68,11 +68,21 @@ class Problem:
         self.update(**kwargs)
     
     def __del__(self):
-        """Close any open visualization writers and diagnostics file."""
-        if hasattr(self, '_vtxs'): 
-            for vtx in self._vtxs.values(): 
-                if vtx is not None: vtx.close()
+        """
+        Close any open visualization writers and diagnostics file.
+
+        Note that closing writers is collective but problems are usually in reference cycles (e.g. 
+        through solver callbacks) so may be garbage collected at different times on different 
+        processes.  In parallel, call reset before discarding a problem that has written output.
+        """
+        if hasattr(self, '_vtxs'): self.close_vtxs(self._vtxs)
         self.close_diagnostics()
+
+    @staticmethod
+    def close_vtxs(vtxs : dict):
+        """Close the visualization writers in the dictionary vtxs (skipping any that are None)."""
+        for vtx in vtxs.values():
+            if vtx is not None: vtx.close()
     
     @property
     def allowed_input_parameters(self):
@@ -106,12 +116,22 @@ class Problem:
                 setattr(self, k, v)
 
     def reset(self):
-        """Delete cached attributes (e.g. function spaces, functions, forms and output writers) so that they are recreated when next accessed."""
+        """
+        Delete cached attributes (e.g. mesh data, function spaces, functions, forms and output 
+        writers) so that they are recreated when next accessed, closing any open output files.
+
+        Registered diagnostics are not cleared.  Derived classes caching their own attributes 
+        should extend this.  This is collective (closing output writers and destroying solvers) so 
+        should be called before discarding a problem that has written output in parallel (see 
+        __del__).
+        """
+        if hasattr(self, '_vtxs'): self.close_vtxs(self._vtxs)
+        self.close_diagnostics()
         for attr in [
-                    '_mesh', '_Vs', '_x',
+                    '_meshdata', '_entity_maps', '_Vs', '_x',
                     '_u_i', '_u_a', '_u_t', '_bcs', '_ns', 
                     '_F', '_JF', '_Fvec', '_JFmat', 
-                    '_ds', '_dS', '_dx', 
+                    '_ds', '_dS', '_dx', '_dr', '_dP',
                     '_u_vis', '_vtxs', '_checkpoint_filenames'
                     ]:
             if hasattr(self, attr): delattr(self, attr)
@@ -572,7 +592,9 @@ class ProblemNest(Problem):
 class SNESProblemNest(ProblemNest):
     """A problem class for solving nonlinear problems with SNES assuming nested matrices and vectors."""
     def reset(self):
-        """Delete cached attributes, including the SNES solver and its monitor output."""
+        """Delete cached attributes, including the SNES solver (destroyed) and its monitor output (closed)."""
+        self.reset_snes()
+        if hasattr(self, '_snes_vtxs'): self.close_vtxs(self._snes_vtxs)
         super().reset()
         for attr in [
                     '_snes', '_snes_vtxs', '_snes_vtx_i', '_snes_u_vis',
@@ -582,8 +604,7 @@ class SNESProblemNest(ProblemNest):
     def __del__(self):
         """Close any open writers, including those of the SNES monitor."""
         super().__del__()
-        if hasattr(self, '_snes_vtxs'): 
-            for vtx in self._snes_vtxs.values(): vtx.close()
+        if hasattr(self, '_snes_vtxs'): self.close_vtxs(self._snes_vtxs)
 
     @property
     def JF(self):
@@ -775,7 +796,9 @@ class TSProblemNest(SNESProblemNest):
             raise ValueError("diagnostics period set but output_basepath is None")
 
     def reset(self):
-        """Delete cached attributes, including the TS solver and time derivative functions."""
+        """Delete cached attributes, including the TS solver (destroyed) and time derivative functions."""
+        # destroy the TS (and drop its SNES) before the base class reset tries to destroy the SNES
+        self.reset_ts()
         super().reset()
         for attr in [
                     '_u_dot',
@@ -869,9 +892,7 @@ class TSProblemNest(SNESProblemNest):
             ti = ts.getStepNumber()
             self.ts_step_stage_i += 1
             # setup the _snes_vtxs attribute so that the file exists with the right filename
-            if hasattr(self, '_snes_vtxs'):
-                for vtx in self._snes_vtxs.values(): 
-                    if vtx is not None: vtx.close()
+            if hasattr(self, '_snes_vtxs'): self.close_vtxs(self._snes_vtxs)
             self._snes_vtxs = self.create_vtxs(u_vis=self.snes_u_vis, 
                                                suffix='_ts_{:d}_{:d}_snes'.format(ti, self.ts_step_stage_i))
 
