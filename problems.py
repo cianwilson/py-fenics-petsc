@@ -30,6 +30,36 @@ def read_checkpoint_function(filename,
     adios4dolfinx.read_function(filename, u, time=time, name=name)
     return u
 
+def parse_petsc_options(tokens):
+    """
+    Parse a list of command line tokens in PETSc form (-name [value]) into a dictionary of PETSc 
+    options (with None for options without a value), suitable for passing as petsc_options to 
+    the solve methods.  Raises a ValueError for any other tokens (including --name options).
+
+    Negative numbers are interpreted as values rather than options.  This is useful, e.g., for 
+    passing PETSc options through argparse's parse_known_args.
+    """
+    def is_option(token):
+        if not token.startswith('-') or token.startswith('--'): return False
+        try:
+            float(token)  # a negative number is a value not an option
+            return False
+        except ValueError:
+            return True
+    options = {}
+    i = 0
+    while i < len(tokens):
+        if not is_option(tokens[i]):
+            raise ValueError(f"unrecognized argument: {tokens[i]}")
+        name = tokens[i][1:]
+        value = None
+        if i+1 < len(tokens) and not is_option(tokens[i+1]) and not tokens[i+1].startswith('--'):
+            value = tokens[i+1]
+            i += 1
+        options[name] = value
+        i += 1
+    return options
+
 class Problem:
     """A base problem class"""
     def __init__(self, **kwargs):
