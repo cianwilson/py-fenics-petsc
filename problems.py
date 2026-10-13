@@ -3,6 +3,7 @@ import dolfinx.fem.petsc
 from mpi4py import MPI
 import ufl
 from petsc4py import PETSc
+import time as _time
 
 def read_checkpoint_function(filename, 
                              name : str, 
@@ -69,6 +70,7 @@ class Problem:
         if hasattr(self, '_vtxs'): 
             for vtx in self._vtxs.values(): 
                 if vtx is not None: vtx.close()
+        self.close_diagnostics()
     
     @property
     def allowed_input_parameters(self):
@@ -372,6 +374,99 @@ class Problem:
             if hasattr(u, 'function_space'):
                 adios4dolfinx.write_function(self.checkpoint_filenames[u.function_space.mesh], u, 
                                              time=t, name=u.name)
+
+    # columns written to the diagnostics file before the registered diagnostics
+    diagnostics_columns = ('time', 'wall_time', 'timestep', 'dt')
+
+    @property
+    def diagnostics(self):
+        """
+        Dictionary of registered diagnostic functions (see register_diagnostic), keyed by name.
+
+        This is not cleared by update or reset.
+        """
+        if not hasattr(self, '_diagnostics'): self._diagnostics = {}
+        return self._diagnostics
+
+    def register_diagnostic(self, name : str, function):
+        """
+        Register a diagnostic function, which takes no arguments and returns a scalar, to be 
+        evaluated during solves and written to the diagnostics file under the column name.  Diagnostics are only evaluated 
+        and output if output_basepath is set.
+
+        Functions are called on every process (so may perform collective operations, e.g. 
+        assembling a form) and the value returned on rank 0 is written.  They are called after the 
+        solution functions (u_i) have been updated.
+
+        e.g. problem.register_diagnostic('u_max', lambda: problem.comm.allreduce(problem.u_i[0].x.array.max(), op=MPI.MAX))
+        """
+        if name in self.diagnostics_columns:
+            raise ValueError(f"diagnostic name {name} is reserved for one of the columns {self.diagnostics_columns}")
+        if not callable(function):
+            raise TypeError(f"diagnostic {name} is not callable")
+        self.diagnostics[name] = function
+
+    def unregister_diagnostic(self, name : str):
+        """Remove the diagnostic name."""
+        del self.diagnostics[name]
+
+    def evaluate_diagnostics(self):
+        """Evaluate the registered diagnostics (on every process), returning a dictionary of their values."""
+        values = {}
+        for name, function in self.diagnostics.items():
+            value = function()
+            try:
+                values[name] = float(value)
+            except (TypeError, ValueError):
+                raise TypeError(f"diagnostic {name} returned a non-scalar value: {value!r}")
+        return values
+
+    @property
+    def diagnostics_active(self):
+        """Whether diagnostics will be output (i.e. any are registered and output_basepath is set)."""
+        return len(self.diagnostics) > 0 and self.output_basepath is not None
+
+    @property
+    def diagnostics_filename(self):
+        """The diagnostics filename (<output_basepath>_diagnostics.csv) or None if output_basepath is None."""
+        if self.output_basepath is None: return None
+        return str(self.output_basepath) + '_diagnostics.csv'
+
+    def open_diagnostics(self):
+        """
+        Open the diagnostics file (overwriting any existing file) and write its header, if 
+        diagnostics are active, and start the wall clock.
+        """
+        self.close_diagnostics()
+        self._diagnostics_wall_start = _time.perf_counter()
+        if not self.diagnostics_active: return
+        if self.comm.rank == 0:
+            self._diagnostics_file = open(self.diagnostics_filename, 'w')
+            self._diagnostics_file.write(','.join(self.diagnostics_columns + tuple(self.diagnostics.keys())) + '\n')
+            self._diagnostics_file.flush()
+
+    def write_diagnostics(self, t : float, timestep : int, dt : float=None):
+        """
+        Evaluate the registered diagnostics (on every process) and write a row to the diagnostics 
+        file (on rank 0) at time t and the given timestep (and dt), flushing it so that it can be 
+        read while the solve is running.  Does nothing if diagnostics aren't active (none are 
+        registered or output_basepath is None).
+        """
+        if not self.diagnostics_active: return
+        values = self.evaluate_diagnostics()
+        if self.comm.rank == 0:
+            if getattr(self, '_diagnostics_file', None) is None: self.open_diagnostics()
+            wall_time = _time.perf_counter() - self._diagnostics_wall_start
+            row = [repr(float(t)), repr(wall_time), str(timestep), '' if dt is None else repr(float(dt))]
+            row += [repr(v) for v in values.values()]
+            self._diagnostics_file.write(','.join(row) + '\n')
+            self._diagnostics_file.flush()
+
+    def close_diagnostics(self):
+        """Close the diagnostics file, if open."""
+        if getattr(self, '_diagnostics_file', None) is not None:
+            self._diagnostics_file.close()
+        self._diagnostics_file = None
     
 #####################################################
 
@@ -525,10 +620,13 @@ class SNESProblemNest(ProblemNest):
 
         if hasattr(self, '_checkpoint_filenames'): delattr(self, '_checkpoint_filenames')
 
+        self.open_diagnostics()
         self.output(t=0.0)
         self.snes.solve(x=self.x)
         self.output(t=1.0)
         if self.checkpoint_output: self.write_checkpoint(t=1.0)
+        self.write_diagnostics(t=1.0, timestep=0)
+        self.close_diagnostics()
     
 #####################################################
 
@@ -538,7 +636,8 @@ class TSProblemNest(SNESProblemNest):
     @property
     def allowed_input_parameters(self):
         return super().allowed_input_parameters + ('vis_output_period_timesteps', 'vis_output_period', 
-                                                   'checkpoint_output_period_timesteps', 'checkpoint_output_period')
+                                                   'checkpoint_output_period_timesteps', 'checkpoint_output_period',
+                                                   'diagnostics_period_timesteps', 'diagnostics_period')
     
     def update(self, **kwargs):
         self.vis_output_period_timesteps = 1
@@ -549,6 +648,11 @@ class TSProblemNest(SNESProblemNest):
         self.checkpoint_output_period_timesteps = None
         self.checkpoint_output_period = None
         self.last_checkpoint_output_time = 0.0
+        # if any diagnostics are registered, they're written every diagnostics_period (time) if set,
+        # otherwise every diagnostics_period_timesteps, and always at the start and end
+        self.diagnostics_period_timesteps = 1
+        self.diagnostics_period = None
+        self.last_diagnostics_time = 0.0
         super().update(**kwargs)
 
     def check_output_parameters(self):
@@ -560,6 +664,9 @@ class TSProblemNest(SNESProblemNest):
         if self.output_basepath is None and \
            (self.vis_output_period is not None or self.vis_output_period_timesteps != 1):
             raise ValueError("visualization output period set but output_basepath is None")
+        if self.output_basepath is None and \
+           (self.diagnostics_period is not None or self.diagnostics_period_timesteps != 1):
+            raise ValueError("diagnostics period set but output_basepath is None")
 
     def reset(self):
         super().reset()
@@ -662,35 +769,54 @@ class TSProblemNest(SNESProblemNest):
             perform = ti%period_dt == 0
         return perform
 
+    def advance_last(self, period, last):
+        """
+        Helper function to advance the time of the last action by a whole number of periods 
+        (in case the timestep spanned several, otherwise every subsequent timestep would 
+        perform the action until last caught up).
+        """
+        t = self.ts.getTime()
+        return last + period*((t - last)//period)
+
     def tsPostStep(self, ts):
-        if self.perform_action(self.vis_output_period, 
-                               self.last_vis_output_time, 
-                               self.vis_output_period_timesteps):
-            x = ts.getSolution()
-            # it appears to be necessary to copy the output 
-            # of getSolution in order to avoid some strange 
-            # TS resetting when using nested vectors
-            # (found by trial and error, no explanation yet)
-            self.Vec2Function(x.copy(), self.u_i)
-            self.output(t=ts.getTime())
-            self.last_vis_output_step = ts.getStepNumber()
+        vis = self.perform_action(self.vis_output_period, 
+                                  self.last_vis_output_time, 
+                                  self.vis_output_period_timesteps)
+        checkpoint = self.checkpoint_output and \
+                     (self.checkpoint_output_period is not None or self.checkpoint_output_period_timesteps is not None) and \
+                     self.perform_action(self.checkpoint_output_period, 
+                                         self.last_checkpoint_output_time, 
+                                         self.checkpoint_output_period_timesteps)
+        diagnostics = self.diagnostics_active and \
+                      self.perform_action(self.diagnostics_period, 
+                                          self.last_diagnostics_time, 
+                                          self.diagnostics_period_timesteps)
+        if not (vis or checkpoint or diagnostics): return
+
+        x = ts.getSolution()
+        # it appears to be necessary to copy the output 
+        # of getSolution in order to avoid some strange 
+        # TS resetting when using nested vectors
+        # (found by trial and error, no explanation yet)
+        self.Vec2Function(x.copy(), self.u_i)
+        t = ts.getTime()
+        ti = ts.getStepNumber()
+
+        if vis:
+            self.output(t=t)
+            self.last_vis_output_step = ti
             if self.vis_output_period is not None:
-                # advance by a whole number of periods in case the timestep spanned several
-                # (otherwise every subsequent timestep is output until last catches up)
-                t = ts.getTime()
-                self.last_vis_output_time += self.vis_output_period*((t - self.last_vis_output_time)//self.vis_output_period)
-        if self.checkpoint_output and \
-           (self.checkpoint_output_period is not None or self.checkpoint_output_period_timesteps is not None) and \
-           self.perform_action(self.checkpoint_output_period, 
-                               self.last_checkpoint_output_time, 
-                               self.checkpoint_output_period_timesteps):
-            x = ts.getSolution()
-            self.Vec2Function(x.copy(), self.u_i)
-            self.write_checkpoint(t=ts.getTime())
-            self.last_checkpoint_output_step = ts.getStepNumber()
+                self.last_vis_output_time = self.advance_last(self.vis_output_period, self.last_vis_output_time)
+        if checkpoint:
+            self.write_checkpoint(t=t)
+            self.last_checkpoint_output_step = ti
             if self.checkpoint_output_period is not None:
-                t = ts.getTime()
-                self.last_checkpoint_output_time += self.checkpoint_output_period*((t - self.last_checkpoint_output_time)//self.checkpoint_output_period)
+                self.last_checkpoint_output_time = self.advance_last(self.checkpoint_output_period, self.last_checkpoint_output_time)
+        if diagnostics:
+            self.write_diagnostics(t=t, timestep=ti, dt=t-ts.getPrevTime())
+            self.last_diagnostics_step = ti
+            if self.diagnostics_period is not None:
+                self.last_diagnostics_time = self.advance_last(self.diagnostics_period, self.last_diagnostics_time)
 
     @property
     def ts(self):
@@ -738,7 +864,9 @@ class TSProblemNest(SNESProblemNest):
               vis_output_period : float=None,
               checkpoint_output : bool=None,
               checkpoint_output_period_timesteps : int=None, 
-              checkpoint_output_period : float=None):
+              checkpoint_output_period : float=None,
+              diagnostics_period_timesteps : int=None,
+              diagnostics_period : float=None):
         self.reset_ts()
         self.snes_monitor = snes_monitor
 
@@ -748,6 +876,8 @@ class TSProblemNest(SNESProblemNest):
         if checkpoint_output is not None: self.checkpoint_output = checkpoint_output
         if checkpoint_output_period_timesteps is not None: self.checkpoint_output_period_timesteps = checkpoint_output_period_timesteps
         if checkpoint_output_period is not None: self.checkpoint_output_period = checkpoint_output_period
+        if diagnostics_period_timesteps is not None: self.diagnostics_period_timesteps = diagnostics_period_timesteps
+        if diagnostics_period is not None: self.diagnostics_period = diagnostics_period
         self.check_output_parameters()
         # start new checkpoint files for each solve
         if hasattr(self, '_checkpoint_filenames'): delattr(self, '_checkpoint_filenames')
@@ -769,6 +899,11 @@ class TSProblemNest(SNESProblemNest):
            (self.checkpoint_output_period is not None or self.checkpoint_output_period_timesteps is not None):
             self.write_checkpoint(t=0.0)
             self.last_checkpoint_output_step = 0
+        # diagnostics of the initial condition
+        self.open_diagnostics()
+        self.last_diagnostics_time = 0.0
+        self.write_diagnostics(t=0.0, timestep=0)
+        self.last_diagnostics_step = 0
         self.ts.solve(self.x)
 
         # u_i is only updated when output is performed in tsPostStep so make sure it holds the final 
@@ -782,3 +917,9 @@ class TSProblemNest(SNESProblemNest):
         if self.checkpoint_output and self.ts.getStepNumber() != self.last_checkpoint_output_step:
             self.write_checkpoint(t=self.ts.getTime())
             self.last_checkpoint_output_step = self.ts.getStepNumber()
+        # always write diagnostics at the end (if not already done)
+        if self.ts.getStepNumber() != self.last_diagnostics_step:
+            self.write_diagnostics(t=self.ts.getTime(), timestep=self.ts.getStepNumber(), 
+                                   dt=self.ts.getTime()-self.ts.getPrevTime())
+            self.last_diagnostics_step = self.ts.getStepNumber()
+        self.close_diagnostics()
