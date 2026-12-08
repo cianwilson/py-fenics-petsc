@@ -72,7 +72,7 @@ ONBUILD ARG DOLFINX_CMAKE_BUILD_TYPE="Release"
 # does not install necessary packages, hence install build and optional
 # dependencies manually here.
 ONBUILD RUN pip install --no-cache-dir -r dolfinx/python/build-requirements.txt && \
-            pip install --no-cache-dir pyamg pytest scipy matplotlib numba # test + optional set
+            pip install --no-cache-dir pyamg==5.3.0 pytest==9.0.1 scipy==1.16.3 matplotlib==3.10.7 numba==0.62.1 # test + optional set
 
 # The dolfinx-onbuild container expects to have folders basix/ ufl/
 # ffcx/ and dolfinx/ mounted/shared at /src.
@@ -82,7 +82,7 @@ ONBUILD RUN cd basix && cmake -G Ninja -DCMAKE_BUILD_TYPE=${DOLFINX_CMAKE_BUILD_
     pip install ./python && \
     cd ../ufl && pip install --no-cache-dir . && \
     cd ../ffcx && pip install --no-cache-dir . && \
-    cd ../ && pip install --no-cache-dir ipython
+    cd ../ && pip install --no-cache-dir ipython==9.8.0
 
 # --no-dependencies necessary as --target does not contain any dependencies e.g.
 # mpi4py - leading to unwanted rebuild.
@@ -152,7 +152,7 @@ LABEL description="DOLFINx Jupyter Lab"
 
 WORKDIR /root
 
-RUN pip install --no-cache-dir jupyter jupyterlab
+RUN pip install --no-cache-dir jupyter==1.1.1 jupyterlab==4.5.0
 
 # pyvista dependencies from apt
 RUN apt-get -qq update && \
@@ -166,8 +166,8 @@ RUN apt-get -qq update && \
 # properly rendering colorbars.
 # trame is the preferred backend for pyvista.
 # vtk>=9.5.0 required as minimal version for aarch64 wheels support.
-RUN pip install matplotlib; \
-    pip install --no-cache-dir vtk>=9.5.0 pyvista[jupyter] ; \
+RUN pip install matplotlib==3.10.7; \
+    pip install --no-cache-dir vtk==9.5.2 pyvista[jupyter]==0.46.4 ; \
     pip cache purge
 
 # Jupyter Notebook kernel specification for complex build DOLFINx

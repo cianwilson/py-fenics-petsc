@@ -1,5 +1,5 @@
 # Base image for end-user images
-ARG BASEIMAGE=ghcr.io/straboeng/fenicsx:dolfinx-v0.10.0.post4-fenicsx-arm64
+ARG BASEIMAGE=ghcr.io/straboeng/fenicsx:dolfinx-v0.10.0.post4-fenicsx
 
 FROM ${BASEIMAGE}
 
@@ -9,7 +9,7 @@ ENV HDF5_DIR="/usr/local"
 
 WORKDIR /root/
 
-RUN pip install --no-cache-dir jupyter jupyterlab
+RUN pip install --no-cache-dir jupyter==1.1.1 jupyterlab==4.5.0
 
 WORKDIR /tmp/
 # Requirements for pyvista (gl1 and render1) and jupyterlab (nodejs and curl)
@@ -18,18 +18,18 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-# Install pyvista from PyPI. pyvisa depends on (py)vtk), but vtk wheels are not
+# Install pyvista from PyPI. pyvista depends on (py)vtk), but vtk wheels are not
 # available on pypi for linux/arm64, so we use a custom build wheel.
 # matplotlib improves plotting quality with better color maps and
 # properly rendering colorbars.
 # trame is the preferred backend for pyvista.
 # vtk>=9.5.0 required as minimal version for aarch64 wheels support.
-RUN pip install matplotlib; \
-    pip install --no-cache-dir vtk>=9.5.0 pyvista[jupyter] ; \
+RUN pip install matplotlib==3.10.7; \
+    pip install --no-cache-dir vtk==9.5.2 pyvista[jupyter]==0.46.4 ; \
     pip cache purge
 
 ADD pyproject.toml /tmp/pyproject.toml
-RUN pip install --no-cache-dir --no-binary=h5py -v .
+RUN pip install --no-cache-dir --no-binary=h5py==3.15.1 -v .
 RUN pip cache purge
 
 ENV PYVISTA_OFF_SCREEN="false"
